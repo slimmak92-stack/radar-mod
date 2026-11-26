@@ -146,6 +146,7 @@ do
                 int  gf_chaikin3(const double* ix, const double* iy, int n, double* ox, double* oy, int cap);
                 int  gf_route_ahead(const double* sx, const double* sy, int sn, int* si, double px, double py, double lim2, double* wx, double* wy);
             ]])
+            if not doesFileExist(RES .. 'gpsfast.enable') then error('native helpers are opt-in: create an empty file gpsfast.enable next to gpsfast.dll') end
             local p = RES .. 'gpsfast.dll'
             if not doesFileExist(p) then p = getWorkingDirectory() .. '\\lib\\gpsfast.dll' end
             if not doesFileExist(p) then error('gpsfast.dll not found') end
@@ -288,6 +289,12 @@ do
         T.map     = load(RES .. 'radar.png')
         T.mapDay  = T.map
         T.mapNight = load(RES .. 'radar_night.png')   -- optional; used from 20:00 to 06:00 IN-GAME time
+        T.hmap = {}                                   -- optional pre-filtered half-size maps (tools\make_radar_half.py): the far side of the tilted map is minified 3-6x and shimmers without them
+        do
+            local hd, hn = load(RES .. 'radar_h.png'), load(RES .. 'radar_night_h.png')
+            if hd and T.mapDay then T.hmap[T.mapDay] = hd end
+            if hn and T.mapNight then T.hmap[T.mapNight] = hn end
+        end
         T.mask    = load(RES .. 'minimap_circle.png')
         T.effect  = load(RES .. 'circle_effect.png')
         T.rfx     = load(RES .. 'rect_effect.png')      -- vignette of the rounded-rectangle radar (optional, falls back to drawn rings)
@@ -487,6 +494,9 @@ do
         metric = new.bool(false),  -- km / m instead of mi / ft
         fade  = new.bool(false),   -- soft fading edges: no frame, the map dissolves into the game world
         fadeW = new.float(0.30),   -- width of the fade (fraction of the radar radius)
+        edgeSoft = new.float(2.6), -- rounded-rect map: width (px) of the soft anti-aliased edge (0 = hard edge)
+        q3 = new.int(10),          -- 3D map detail: mesh bands (more = truer perspective on the far side, a little more CPU)
+        dynTilt = new.float(8),    -- extra tilt (degrees) reached while driving fast, eased in / out (0 = fixed tilt)
         fadeDark = new.float(0.0), -- edge darkening: how much the map darkens toward its faded edge (0 = pure transparency fade)
         fog = new.float(0.0),      -- 3D view: how much the far (top) side of the tilted map is shaded (0 = none)
         persp = new.float(0.9),    -- 3D view: perspective strength (0 = no convergence, 3 = extreme far-side shrink)
@@ -550,6 +560,9 @@ do
                 elseif key == 'rectw' then HUD.rectW[0] = clamp(val, 0.7, 1.6)
                 elseif key == 'fade' then HUD.fade[0] = (val ~= 0)
                 elseif key == 'fadew' then HUD.fadeW[0] = clamp(val, 0.1, 0.5)
+                elseif key == 'edgesoft' then HUD.edgeSoft[0] = clamp(val, 0, 8)
+                elseif key == 'q3' then HUD.q3[0] = clamp(floor(val + 0.5), 6, 20)
+                elseif key == 'dyntilt' then HUD.dynTilt[0] = clamp(val, 0, 20)
                 elseif key == 'edgedark4' then HUD.fadeDark[0] = clamp(val, 0, 1)
                 elseif key == 'fog3' then HUD.fog[0] = clamp(val, 0, 1)
                 elseif key == 'edgebase2' then HUD.fadeBase[0] = clamp(val, 0, 1)
@@ -603,7 +616,7 @@ do
         f:write(('routefade=%d\nbliprange=%.1f\nblipedge=%d\npinstyle=%d\n'):format(HUD.rfade[0] and 1 or 0, HUD.blipRange[0], HUD.blipEdge[0] and 1 or 0, HUD.pinStyle[0] and 1 or 0))
         f:write(('fxdusk=%d\nfxwanted=%d\nfxrings=%d\nfxheight=%d\ngtatile=%d\n'):format(HUD.fxDusk[0] and 1 or 0, HUD.fxWanted[0] and 1 or 0, HUD.fxRings[0] and 1 or 0, HUD.fxHeight[0] and 1 or 0, HUD.gtaTile[0] and 1 or 0))
         f:write(('navui=%d\nnavchip=%d\nmetric=%d\n'):format(HUD.navUI[0] and 1 or 0, HUD.chip[0] and 1 or 0, HUD.metric[0] and 1 or 0))
-        f:write(('vtop=%.2f\nppos=%.3f\n'):format(HUD.vtop[0], HUD.ppos[0]))
+        f:write(('vtop=%.2f\nppos=%.3f\nedgesoft=%.2f\nq3=%d\ndyntilt=%.1f\n'):format(HUD.vtop[0], HUD.ppos[0], HUD.edgeSoft[0], HUD.q3[0], HUD.dynTilt[0]))
         f:write(('view3d2=%d\ntilt=%.1f\npersp=%.2f\nline=%.2f\ncr=%d\ncg=%d\ncb=%d\n'):format(view3dBuf[0] and 1 or 0, tiltBuf[0], HUD.persp[0], lineBuf[0], COLOR[1], COLOR[2], COLOR[3]))
         f:write(('hud=%d\nhudx=%.5f\nhudy=%.5f\nhudsize=%.3f\nhudfollow=%d\nhudsame=%d\nhudr=%d\nhudg=%d\nhudb=%d\n'):format(HUD.show[0] and 1 or 0, HUD.x[0], HUD.y[0], HUD.mul[0], HUD.follow[0] and 1 or 0,
             HUD.sameCol[0] and 1 or 0, HUD.col[1], HUD.col[2], HUD.col[3]))
@@ -617,6 +630,7 @@ do
         view3dBuf[0], tiltBuf[0], HUD.persp[0], lineBuf[0] = true, 58, 0.9, 1.0
         HUD.vtop[0], HUD.ppos[0] = 1.5, 0.0
         HUD.rect[0], HUD.rectW[0] = true, 1.0
+        HUD.edgeSoft[0], HUD.q3[0], HUD.dynTilt[0] = 2.6, 10, 8
         HUD.fade[0], HUD.fadeW[0], HUD.fadeDark[0], HUD.fadeBase[0], HUD.fog[0] = false, 0.30, 0.0, 0.0, 0.0
         HUD.rfade[0] = true
         HUD.blipRange[0], HUD.blipEdge[0] = 30, true
@@ -997,8 +1011,31 @@ do
         return MM.cx + (u * w / MM.S) * MM.R, MM.cy + (MM.bp - v * MM.sq * w / MM.S) * MM.R, w
     end
 
+    -- dynamic tilt: while driving fast the radar tilts up to HUD.dynTilt degrees more (it sees further ahead). The speed is sampled 10x a
+    -- second, the value is eased, and only WHOLE degrees count: every new tilt rebuilds the cached mesh once, so it must not change every frame.
+    MM.TC = { cur = nil, at = 0, chk = 0, tgt = 0 }
+    function MM.tiltNow()
+        local base, extra, now, C = tiltBuf[0], HUD.dynTilt[0], os.clock(), MM.TC
+        if extra <= 0.01 then C.cur = nil return base end
+        if now - C.chk > 0.1 then
+            C.chk = now
+            local tgt = 0
+            local okC, inCar = pcall(isCharInAnyCar, PLAYER_PED)
+            if okC and inCar then
+                local okS, spd = pcall(function() return getCarSpeed(storeCarCharIsInNoSave(PLAYER_PED)) end)
+                if okS and type(spd) == 'number' then tgt = extra * clamp(spd / 25, 0, 1) end      -- 25 m/s (90 km/h) = full effect
+            end
+            C.tgt = tgt
+        end
+        local dt = clamp(now - C.at, 0, 0.1)
+        C.at = now
+        local cur = C.cur or C.tgt
+        cur = cur + (C.tgt - cur) * min(1, dt * 2.5)
+        C.cur = cur
+        return clamp(base + floor(cur + 0.5), 0, 70)
+    end
     local function mm3Setup(R, topN)
-        local tl = rad(tiltBuf[0])
+        local tl = rad(MM.tiltNow())
         MM.sq, MM.t = cos(tl), HUD.persp[0] * sin(tl)
         MM.bp = (topN and 0.64 or 0.4) + HUD.ppos[0]  -- player sits this far below the centre (fraction of R). Rectangle: 0.64 = near the bottom edge like GTA VI (was 0.28); raise for lower, lower for higher
         local vtop = HUD.vtop[0]                      -- how far ahead the top edge of the radar sees
@@ -1047,6 +1084,13 @@ do
     MM.H5 = P(0.5, 0.5)
     MM.UR = {}                                   -- uniform rings 0 .. 1 (8 bands) for the non-fading 3D map
     for i = 0, 8 do MM.UR[i + 1] = i / 8 end
+    MM.URC = {}
+    function MM.bands() return clamp(floor(HUD.q3[0] + 0.5), 6, 20) end
+    function MM.urFor(nb)                        -- uniform rings 0 .. 1 in nb bands (cached per band count) + ring count
+        local u = MM.URC[nb]
+        if not u then u = {}; for i = 0, nb do u[i + 1] = i / nb end; MM.URC[nb] = u end
+        return u, nb + 1
+    end
 
     function MM.meshBuild(outline, step, rings, nr, flat, fogDiv, W, fade, nobase)
         local cx, cy, R = MM.cx, MM.cy, MM.R
@@ -1135,9 +1179,9 @@ do
         local K = c and c.K
         if not (K and K[1] == outline and K[2] == step and K[3] == (W or 0) and K[4] == flat and K[5] == fogDiv
                 and K[6] == MM.cx and K[7] == MM.cy and K[8] == MM.R and K[9] == dk and K[10] == bs and K[11] == fg
-                and K[12] == bl and K[13] == S and K[14] == bp and K[15] == sq and K[16] == t) then
+                and K[12] == bl and K[13] == S and K[14] == bp and K[15] == sq and K[16] == t and K[17] == nr) then
             c = MM.meshBuild(outline, step, rings, nr, flat, fogDiv, W, fade, nobase)
-            c.K = { outline, step, W or 0, flat, fogDiv, MM.cx, MM.cy, MM.R, dk, bs, fg, bl, S, bp, sq, t }
+            c.K = { outline, step, W or 0, flat, fogDiv, MM.cx, MM.cy, MM.R, dk, bs, fg, bl, S, bp, sq, t, nr }
             MM.MC[kind] = c
         end
         return c
@@ -1155,6 +1199,8 @@ do
 
     function MM.meshDraw(dl, m)
         local PS, UVS, QV, COL, BCOL, n, tex = m.PS, m.UVS, m.QV, m.COL, m.BCOL, m.n, T.map
+        local hm = MM.d3 and T.hmap
+        if hm and hm[tex] then tex = hm[tex] end      -- tilted view: the pre-filtered half-size map when it exists
         if m.base then                           -- dark base layer first, in its own pass: no texture switch between every quad
             local H5, blur = MM.H5, T.blur
             for q = 1, m.nq do
@@ -1183,6 +1229,7 @@ do
         local mixB = T.mixB or 0
         if T.mapB and mixB > 0.01 then               -- dusk / dawn: the other map faded in over the first
             local texB = T.mapB
+            if hm and hm[texB] then texB = hm[texB] end
             for q = 1, m.nq do
                 local al = floor(AA[q] * mixB + 0.5)
                 if al > 2 then
@@ -1240,7 +1287,8 @@ do
     local function mm3Map(dl)
         if not T.map then return end
         dl:AddCircleFilled(sv(V1, MM.cx, MM.cy), MM.R, col32(24, 24, 24, 255), 48)
-        local m = MM.meshGet('circ3', MM.circPoly(MM.cx, MM.cy, MM.R), 1, MM.UR, 9, false, 1.2, nil, false)
+        local ur, urn = MM.urFor(MM.bands())
+        local m = MM.meshGet('circ3', MM.circPoly(MM.cx, MM.cy, MM.R), 1, ur, urn, false, 1.2, nil, false)
         MM.meshFrame(dl, m, false)
     end
 
@@ -1803,22 +1851,28 @@ do
     MM.FE = { ring = {}, w = -1, n = 0 }
     function MM.featherRings(W)
         local F = MM.FE
-        if F.w == W then return F end
-        F.w = W
+        local nb = MM.bands()
+        if F.w == W and F.nb == nb then return F end
+        F.w, F.nb = W, nb
         local r0, ring = 1 - W, F.ring
-        for i = 0, 7 do ring[i + 1] = r0 * i / 8 end          -- body of the map: 8 uniform bands (as before)
-        ring[9] = r0
+        for i = 0, nb - 1 do ring[i + 1] = r0 * i / nb end    -- body of the map: nb uniform bands
+        ring[nb + 1] = r0
         local steps = 5                                          -- feather: equal ALPHA steps (inverse smoothstep)
         for i = 1, steps do
-            ring[9 + i] = r0 + W * (0.5 - math.sin(math.asin(1 - 2 * i / steps) / 3))
+            ring[nb + 1 + i] = r0 + W * (0.5 - math.sin(math.asin(1 - 2 * i / steps) / 3))
         end
-        F.n = 9 + steps
+        F.n = nb + 1 + steps
         return F
     end
-    function MM.featherW() return clamp(2.6 * MM.scale / max(1, MM.frh or 100), 0.006, 0.08) end
+    function MM.featherW() return clamp(HUD.edgeSoft[0] * MM.scale / max(1, MM.frh or 100), 0.003, 0.2) end
 
     function MM.map3Rect(dl)
         if not T.map then return end
+        if HUD.edgeSoft[0] < 0.05 then                          -- 0 = the old hard edge
+            local ur, urn = MM.urFor(MM.bands())
+            MM.meshFrame(dl, MM.meshGet('rect3', MM.RECT.poly, 1, ur, urn, false, 1.05, nil, false), false)
+            return
+        end
         local W = MM.featherW()
         local F = MM.featherRings(W)
         local m = MM.meshGet('rect3f', MM.RECT.poly, 2, F.ring, F.n, false, 1.05, W, true, true)
@@ -1826,6 +1880,7 @@ do
     end
     function MM.map2Rect(dl)                                    -- flat (top-down) rounded-rect map, same soft edge
         if not T.map then return end
+        if HUD.edgeSoft[0] < 0.05 then MM.mmFanRect(dl, MM.cx, MM.cy, MM.k, MM.px, MM.py, MM.sa, MM.ca, MM.RECT.poly) return end
         local W = MM.featherW()
         local F = MM.featherRings(W)
         local m = MM.meshGet('rect2f', MM.RECT.poly, 2, F.ring, F.n, true, 1.05, W, true, true)
@@ -2549,6 +2604,8 @@ do
                 imgui.SliderFloat('3D perspective', HUD.persp, 0.0, 3.0, '%.2f')
                 imgui.SliderFloat('3D view distance', HUD.vtop, 0.8, 3.0, '%.2f')
                 imgui.SliderFloat('3D player position', HUD.ppos, -0.15, 0.2, '%.2f')
+                imgui.SliderFloat('Dynamic tilt (driving)', HUD.dynTilt, 0.0, 20.0, '+%.0f deg')
+                imgui.SliderInt('3D map detail', HUD.q3, 6, 20)
                 imgui.TextDisabled('3D view always rotates with the camera')
             end
         else
@@ -2559,10 +2616,16 @@ do
                 imgui.SliderFloat('3D perspective', HUD.persp, 0.0, 3.0, '%.2f')
                 imgui.SliderFloat('3D view distance', HUD.vtop, 0.8, 3.0, '%.2f')
                 imgui.SliderFloat('3D player position', HUD.ppos, -0.15, 0.2, '%.2f')
+                imgui.SliderFloat('Dynamic tilt (driving)', HUD.dynTilt, 0.0, 20.0, '+%.0f deg')
+                imgui.SliderInt('3D map detail', HUD.q3, 6, 20)
                 imgui.TextDisabled('3D view always rotates with the camera')
             end
         end
         imgui.Separator()
+        if HUD.rect[0] and not HUD.fade[0] then
+            imgui.SliderFloat('Edge softness (corners)', HUD.edgeSoft, 0.0, 8.0, '%.1f px')
+            imgui.TextDisabled('smooths the jagged rounded corners; 0 = hard edge')
+        end
         imgui.Checkbox('Soft fading edges (no frame)', HUD.fade)
         if HUD.fade[0] then
             imgui.SliderFloat('Fade width', HUD.fadeW, 0.10, 0.50, '%.2f')
@@ -3829,6 +3892,10 @@ do
                       when = function() return view3dBuf[0] end, get = getnum(HUD.vtop), set = setnum(HUD.vtop) },
                     { type = 'slider', key = 'ppos', label = '3D player position', desc = 'Move the player arrow up / down on the radar.', min = -0.15, max = 0.2, fmt = '%.2f', icon = 0xF338,
                       when = function() return view3dBuf[0] end, get = getnum(HUD.ppos), set = setnum(HUD.ppos) },
+                    { type = 'slider', key = 'dyntilt', label = 'Dynamic tilt (driving)', desc = 'Extra tilt while driving fast; eases in and out. 0 = fixed tilt.', min = 0, max = 20, fmt = '+%.0f deg', icon = 0xF338,
+                      when = function() return view3dBuf[0] end, get = getnum(HUD.dynTilt), set = setnum(HUD.dynTilt) },
+                    { type = 'slider', key = 'q3', label = '3D map detail', desc = 'More bands = truer perspective on the far side (a little more CPU).', min = 6, max = 20, fmt = '%.0f', icon = 0xF338,
+                      when = function() return view3dBuf[0] end, get = getnum(HUD.q3), set = setnum(HUD.q3) },
                     { type = 'choice', key = 'shape', label = 'Minimap shape', choices = { 'Circle', 'Rounded' }, icon = 0xF111,
                       get = function() return HUD.rect[0] and 2 or 1 end,
                       set = function(i) HUD.rect[0] = (i == 2); saveSoon() end },
