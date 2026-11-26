@@ -1,0 +1,20 @@
+name: build-gpsfast
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (32-bit, GTA SA is x86)
+        run: cmake -S gpsfast -B build -A Win32
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpsfast
+          path: build/Release/gpsfast.dll
