@@ -21,3 +21,9 @@ so it never touches game or ImGui memory. `gps_zone_hud.lua` loads it through FF
     pip install pillow
     python tools/make_radar_half.py "C:\path\to\moonloader\resource\gps_radar"
 This writes `radar_h.png` / `radar_night_h.png` (half size, pre-filtered) next to your maps. The tilted minimap uses them automatically when they exist.
+
+## What the DLL does now (gpsfast.dll v2)
+- mesh texture coordinates, route smoothing, route-ahead search (v1)
+- `gf_route_pass0`: the per-frame 3D route math (thin, clip, tilt-project, fade, cut into pieces).
+  The script first runs it side by side with its own Lua version for ~120 frames and compares every piece; any difference switches the native part off for good.
+- `python tools/verify_route.py <libgpsfast.so>` repeats that comparison offline (random routes) against a transcription of the Lua code.

@@ -146,12 +146,19 @@ do
                 int  gf_chaikin3(const double* ix, const double* iy, int n, double* ox, double* oy, int cap);
                 int  gf_route_ahead(const double* sx, const double* sy, int sn, int* si, double px, double py, double lim2, double* wx, double* wy);
             ]])
+            pcall(ffi.cdef, [[
+                typedef struct { double t, S, R, cx, cy, bp, sq, hw, ca, sa, mpx, mpy, pfx, pfy, d2min, base, cv, rr, cw, ch, rin; int rect, rfade; } GfRoute;
+                typedef struct { double *x1, *y1, *x2, *y2, *h1, *h2, *am, *nx, *ny; int cap; } GfRouteOut;
+                int  gf_route_pass0(const GfRoute* p, const double* wx, const double* wy, int n, const GfRouteOut* o);
+            ]])
             if not doesFileExist(RES .. 'gpsfast.enable') then error('native helpers are opt-in: create an empty file gpsfast.enable next to gpsfast.dll') end
             local p = RES .. 'gpsfast.dll'
             if not doesFileExist(p) then p = getWorkingDirectory() .. '\\lib\\gpsfast.dll' end
             if not doesFileExist(p) then error('gpsfast.dll not found') end
             local l = ffi.load(p)
-            if l.gf_version() ~= 1 then error('gpsfast.dll has a different version') end
+            local ver = l.gf_version()
+            if ver < 1 then error('gpsfast.dll has a different version') end
+            SHARED.gfv = ver                                  -- 1 = mesh / smoothing / route-ahead, 2 = + 3D route math
             return l
         end)
         SHARED.gf = ok and lib or nil
@@ -303,6 +310,12 @@ do
         T.cross   = load(RES .. 'cross.png')
         T.ellipse = load(RES .. 'ellipse.png')
         T.pin     = load(RES .. 'icon_pin.png')
+        T.wps = {}                                   -- pre-filtered sizes radar_waypoint_<n>.png (drawn 1:1 = sharp, no shimmer)
+        for _, n in ipairs({ 40, 48, 56, 64, 80, 96 }) do
+            local t_ = load(RES .. 'radar_waypoint_' .. n .. '.png')
+            if t_ then T.wps[#T.wps + 1] = { n = n, tex = t_ } end
+        end
+        T.wp      = load(RES .. 'radar_waypoint.png') or load(RES .. 'icons\\radar_waypoint.png')   -- teal waypoint pin used for the in-world destination marker
         T.key     = load(RES .. 'key_arrow.png')
         T.cat = {}
         for i, n in ipairs({ 'nav', 'money', 'shop', 'car', 'gun', 'shirt', 'food' }) do T.cat[i] = load(RES .. 'cat_' .. n .. '.png') end
@@ -487,6 +500,7 @@ do
         rect = new.bool(true),     -- minimap shape: false = circle, true = rounded rectangle (flat map, dark border, white teardrop marker)
         rectW = new.float(1.0),    -- rectangle width multiplier
         blipEdge = new.bool(true),  -- blips that are off the map stick to its border (false = they simply stay hidden until they are on the map)
+        blipClean = new.bool(true), -- cleaner blips: far ones fade out smoothly, blips that would sit on top of a nearer one are hidden
         blipRange = new.float(30), -- server blips only show on the radar when you are this close (meters); 0 = always
         rfade = new.bool(true),    -- GPS line fades out toward the radar edge and in under the player
         navUI = new.bool(true),    -- turn-by-turn banner on the minimap
@@ -551,6 +565,7 @@ do
                 elseif key == 'size' then sizeMul[0] = clamp(val, 0.5, 2.5)
                 elseif key == 'blip' then blipMul[0] = clamp(val, 0.5, 3.0)
                 elseif key == 'blipedge' then HUD.blipEdge[0] = (val ~= 0)
+                elseif key == 'blipclean' then HUD.blipClean[0] = (val ~= 0)
                 elseif key == 'pinstyle' then HUD.pinStyle[0] = (val ~= 0)
                 elseif key == 'bliprange' then HUD.blipRange[0] = clamp(val, 0, 500)
                 elseif key == 'zoom' then zoomBuf[0] = clamp(val, ZOOM_MIN, ZOOM_MAX)
@@ -613,7 +628,7 @@ do
             SIGN.show[0] and 1 or 0, SIGN.blink[0] and 1 or 0, SIGN.mul[0]))
         f:write(('rectshape=%d\nrectw=%.3f\nsignx=%.1f\nsigny=%.1f\n'):format(HUD.rect[0] and 1 or 0, HUD.rectW[0], SIGN.ox[0], SIGN.oy[0]))
         f:write(('fade=%d\nfadew=%.3f\nedgedark4=%.3f\nedgebase2=%.3f\nfog3=%.3f\n'):format(HUD.fade[0] and 1 or 0, HUD.fadeW[0], HUD.fadeDark[0], HUD.fadeBase[0], HUD.fog[0]))
-        f:write(('routefade=%d\nbliprange=%.1f\nblipedge=%d\npinstyle=%d\n'):format(HUD.rfade[0] and 1 or 0, HUD.blipRange[0], HUD.blipEdge[0] and 1 or 0, HUD.pinStyle[0] and 1 or 0))
+        f:write(('routefade=%d\nbliprange=%.1f\nblipedge=%d\npinstyle=%d\nblipclean=%d\n'):format(HUD.rfade[0] and 1 or 0, HUD.blipRange[0], HUD.blipEdge[0] and 1 or 0, HUD.pinStyle[0] and 1 or 0, HUD.blipClean[0] and 1 or 0))
         f:write(('fxdusk=%d\nfxwanted=%d\nfxrings=%d\nfxheight=%d\ngtatile=%d\n'):format(HUD.fxDusk[0] and 1 or 0, HUD.fxWanted[0] and 1 or 0, HUD.fxRings[0] and 1 or 0, HUD.fxHeight[0] and 1 or 0, HUD.gtaTile[0] and 1 or 0))
         f:write(('navui=%d\nnavchip=%d\nmetric=%d\n'):format(HUD.navUI[0] and 1 or 0, HUD.chip[0] and 1 or 0, HUD.metric[0] and 1 or 0))
         f:write(('vtop=%.2f\nppos=%.3f\nedgesoft=%.2f\nq3=%d\ndyntilt=%.1f\n'):format(HUD.vtop[0], HUD.ppos[0], HUD.edgeSoft[0], HUD.q3[0], HUD.dynTilt[0]))
@@ -634,6 +649,7 @@ do
         HUD.fade[0], HUD.fadeW[0], HUD.fadeDark[0], HUD.fadeBase[0], HUD.fog[0] = false, 0.30, 0.0, 0.0, 0.0
         HUD.rfade[0] = true
         HUD.blipRange[0], HUD.blipEdge[0] = 30, true
+        HUD.blipClean[0] = true
         HUD.pinStyle[0] = true
         HUD.fxDusk[0], HUD.fxWanted[0], HUD.fxRings[0], HUD.fxHeight[0] = true, true, true, true
         HUD.gtaTile[0] = true
@@ -1477,6 +1493,53 @@ do
 
     MM.RV = { x = {}, y = {}, h = {}, a = {}, brk = {}, sx = {}, sy = {}, mx = {}, my = {} }
     MM.RP = { x1 = {}, y1 = {}, x2 = {}, y2 = {}, h1 = {}, h2 = {}, am = {}, nx = {}, ny = {}, cs = {}, ce = {} }
+    -- native 3D route math (gpsfast.dll v2). It is first run side by side with the Lua code below for ~120 frames with a visible route and
+    -- compared piece by piece; any difference switches it off for good (the Lua code keeps doing the work), so it can never change the picture.
+    MM.GFR = { off = false, verify = true, okN = 0 }
+    MM.GFC = { 'x1', 'y1', 'x2', 'y2', 'h1', 'h2', 'am', 'nx', 'ny' }
+    function MM.gfRoutePass0(gf, rc, hw, cv, rr, base, rfade)
+        local F = MM.RPF
+        if not F then
+            F = { p = ffi.new('GfRoute'), o = ffi.new('GfRouteOut') }
+            local cap = 4096
+            for _, k in ipairs(MM.GFC) do
+                F[k] = ffi.new('double[?]', cap + 2)           -- element 1 = C index 0, so the Lua code reads P.x1[i] exactly like a table
+                F.o[k] = F[k] + 1
+            end
+            F.o.cap = cap
+            MM.RPF = F
+        end
+        MM.pfx, MM.pfy = mmProjUV(0, 0)
+        local p = F.p
+        p.t, p.S, p.R, p.cx, p.cy, p.bp, p.sq, p.hw = MM.t, MM.S, MM.R, MM.cx, MM.cy, MM.bp, MM.sq, hw
+        p.ca, p.sa, p.mpx, p.mpy, p.pfx, p.pfy = MM.ca, MM.sa, MM.px, MM.py, MM.pfx, MM.pfy
+        p.d2min, p.base, p.cv, p.rr = (1.2 * MM.S * hw / MM.R) ^ 2, base, cv, rr
+        p.cw, p.ch, p.rin = MM.cw or 0, MM.ch or 0, MM.rin or 0
+        p.rect, p.rfade = MM.rect and 1 or 0, rfade and 1 or 0
+        return gf.gf_route_pass0(p, rc.gwx + 1, rc.gwy + 1, rc.n, F.o)
+    end
+    function MM.gfVerify(npL, npN)
+        local GFR, A, B = MM.GFR, MM.RP, MM.RPF
+        local bad
+        if npL ~= npN then
+            bad = 'piece count ' .. npL .. ' vs ' .. npN
+        else
+            for _, k in ipairs(MM.GFC) do
+                local ta, tb = A[k], B[k]
+                for i = 1, npL do
+                    if math.abs(ta[i] - tb[i]) > 0.02 then bad = k .. '[' .. i .. '] ' .. ta[i] .. ' vs ' .. tb[i] break end
+                end
+                if bad then break end
+            end
+        end
+        if bad then
+            GFR.off = true
+            print('[gps_zone_hud] native route math differed from the Lua version (' .. bad .. '): native route switched off, using Lua')
+        elseif npL > 0 then
+            GFR.okN = GFR.okN + 1
+            if GFR.okN >= 120 then GFR.verify = false; print('[gps_zone_hud] native route math matched the Lua version for 120 frames: now active') end
+        end
+    end
     local function mm3Route(dl, route, col)
         local hw = MM.hw
         local cv, rr = 0.6 * hw, 1.8 * hw
@@ -1488,6 +1551,16 @@ do
         local wx, wy, fx, fy = rc.wx, rc.wy, rc.fx, rc.fy
         local ca, sa, mpx, mpy = MM.ca, MM.sa, MM.px, MM.py
 
+        local rfade = HUD.rfade[0]
+        local P, np, natNp = nil, 0, nil
+        local GFR, gf = MM.GFR, SHARED.gf
+        if gf and (SHARED.gfv or 0) >= 2 and rc.gfOK and not GFR.off then      -- native (gpsfast.dll), checked against the Lua code first
+            local okN, res = pcall(MM.gfRoutePass0, gf, rc, hw, cv, rr, base, rfade)
+            if okN and res and res >= 0 then natNp = res
+            elseif not okN then GFR.off = true; print('[gps_zone_hud] native route math failed (' .. tostring(res) .. '): using Lua') end
+            if natNp and not GFR.verify then P, np = MM.RPF, natNp end
+        end
+        if not P then
         -- thin the polyline: pieces shorter than ~3 px on screen add nothing but draw calls
         local d2min = (1.2 * MM.S * hw / MM.R) ^ 2
         local nf, nn = 1, rc.n
@@ -1511,9 +1584,8 @@ do
         end
 
         -- pass 0: collect the visible pieces (screen space, perspective width, fade alpha)
-        local rfade = HUD.rfade[0]
-        local P = MM.RP
-        local np = 0
+        P = MM.RP
+        np = 0
         local pdx, pdy, pjoin = 0, 0, false
         for k = 1, nf - 1 do
             local ax, ay, bx, by = fx[k], fy[k], fx[k + 1], fy[k + 1]
@@ -1570,6 +1642,9 @@ do
                 end
             end
             pjoin = join
+        end
+            P = MM.RP
+            if natNp then MM.gfVerify(np, natNp) end                         -- Lua result vs native result
         end
         if np < 1 then return end
 
@@ -2077,6 +2152,46 @@ do
         MM.eqn = 0
     end
 
+    -- cleaner blips: (1) alpha for blips near the edge of the show-distance, (2) a blip that would cover one that is already drawn
+    -- this frame (nearer ones are drawn first) is skipped. MM.dc / MM.ba are only set while the normal blip list is drawn.
+    MM.bpx, MM.bpy, MM.bn, MM.BO = {}, {}, 0, {}
+    MM.byD2 = function(a, b) return a.d2 < b.d2 end
+    function MM.blipOrder(list, px, py)                           -- nearest first; re-sorted twice a second (not every frame)
+        local bo, now = MM.BO, os.clock()
+        if MM.boSrc ~= list or now - (MM.boAt or 0) > 0.5 then
+            MM.boSrc, MM.boAt = list, now
+            local n = #list
+            for i = 1, n do
+                local b = list[i]
+                local dx, dy = b.x - px, b.y - py
+                b.d2 = dx * dx + dy * dy
+                bo[i] = b
+            end
+            for i = n + 1, #bo do bo[i] = nil end
+            table.sort(bo, MM.byD2)
+        end
+        return bo
+    end
+    function MM.bhit(bx, by, h)
+        local n, xs, ys = MM.bn, MM.bpx, MM.bpy
+        local lim = h * 1.2
+        lim = lim * lim
+        for i = 1, n do
+            local dx, dy = xs[i] - bx, ys[i] - by
+            if dx * dx + dy * dy < lim then return true end
+        end
+        if n < 128 then n = n + 1; xs[n], ys[n] = bx, by; MM.bn = n end
+        return false
+    end
+    function MM.bimg(dl, tex, h, bx, by)
+        local a = MM.ba
+        if a then
+            dl:AddImage(T.pick(tex, h * 2), sv(V1, bx - h, by - h), sv(V2, bx + h, by + h), UV0, UV1, colA(255, 255, 255, a))
+        else
+            dl:AddImage(T.pick(tex, h * 2), sv(V1, bx - h, by - h), sv(V2, bx + h, by + h))
+        end
+    end
+
     local function mmBlip(dl, wx, wy, tex, clampToEdge)
         if MM.d3 then
             local x, y, w = mmPoint(wx, wy)
@@ -2097,7 +2212,7 @@ do
                 local h = MM.bh * min(max(w, 0.7), 1.3)
                 local bx, by = MM.cx + ox, MM.cy + oy
                 bx, by, h = floor(bx + 0.5), floor(by + 0.5), T.snapH(h)   -- whole pixels, 1:1 with the icon file: no shimmer
-                dl:AddImage(T.pick(tex, h * 2), sv(V1, bx - h, by - h), sv(V2, bx + h, by + h))
+                if MM.dc and MM.bhit(bx, by, h) then return end MM.bimg(dl, tex, h, bx, by)
                 return bx, by, h
             end
             local d2 = ox * ox + oy * oy
@@ -2109,7 +2224,7 @@ do
             local h = MM.bh * min(max(w, 0.7), 1.3)
             local bx, by = MM.cx + ox, MM.cy + oy
             bx, by, h = floor(bx + 0.5), floor(by + 0.5), T.snapH(h)   -- whole pixels, 1:1 with the icon file: no shimmer
-            dl:AddImage(T.pick(tex, h * 2), sv(V1, bx - h, by - h), sv(V2, bx + h, by + h))
+            if MM.dc and MM.bhit(bx, by, h) then return end MM.bimg(dl, tex, h, bx, by)
             return bx, by, h
         end
         local x, y = mmPoint(wx, wy)
@@ -2121,7 +2236,7 @@ do
             ox, oy = rx, ry
             local bx, by, h = MM.cx + ox, MM.cy + oy, MM.bh
             bx, by, h = floor(bx + 0.5), floor(by + 0.5), T.snapH(h)   -- whole pixels, 1:1 with the icon file: no shimmer
-            dl:AddImage(T.pick(tex, h * 2), sv(V1, bx - h, by - h), sv(V2, bx + h, by + h))
+            if MM.dc and MM.bhit(bx, by, h) then return end MM.bimg(dl, tex, h, bx, by)
             return bx, by, h
         end
         local d2 = ox * ox + oy * oy
@@ -2132,7 +2247,7 @@ do
         end
         local bx, by, h = MM.cx + ox, MM.cy + oy, MM.bh
         bx, by, h = floor(bx + 0.5), floor(by + 0.5), T.snapH(h)   -- whole pixels, 1:1 with the icon file: no shimmer
-        dl:AddImage(T.pick(tex, h * 2), sv(V1, bx - h, by - h), sv(V2, bx + h, by + h))
+        if MM.dc and MM.bhit(bx, by, h) then return end MM.bimg(dl, tex, h, bx, by)
         return bx, by, h
     end
 
@@ -2591,6 +2706,7 @@ do
         imgui.SliderFloat('Blip size', blipMul, 0.5, 3.0, '%.2f')
         imgui.SliderFloat('Blip show distance (m, 0 = always)', HUD.blipRange, 0, 300, '%.0f')
         imgui.Checkbox('Stick off-map blips to the border', HUD.blipEdge)
+        imgui.Checkbox('Cleaner blips (fade far ones, hide overlapping)', HUD.blipClean)
         imgui.SliderFloat('Zoom', zoomBuf, ZOOM_MIN, ZOOM_MAX, '%.2f')
         imgui.SliderFloat('X', posX, 0.0, 1.0, '%.3f')
         imgui.SliderFloat('Y', posY, 0.0, 1.0, '%.3f')
@@ -3035,12 +3151,20 @@ do
         end
 
         if blipsDirty then rebuildBlips() end
-        MM.epn, MM.eqn = 0, 0
+        MM.epn, MM.eqn, MM.bn = 0, 0, 0
         local rg2 = HUD.blipRange[0] ^ 2                       -- far blips are hidden: they only show once you are close
-        for i = 1, #BL do
-            local b = BL[i]
+        local clean = HUD.blipClean[0]
+        local BLs = clean and MM.blipOrder(BL, px, py) or BL   -- cleaner blips: nearest first
+        MM.dc = clean
+        for i = 1, #BLs do
+            local b = BLs[i]
             local ddx, ddy = b.x - px, b.y - py
-            if rg2 <= 0 or ddx * ddx + ddy * ddy <= rg2 then
+            local dd = ddx * ddx + ddy * ddy
+            if rg2 <= 0 or dd <= rg2 then
+            if clean and rg2 > 0 then                              -- the last 35% of the show-distance fades out instead of popping away
+                local r = sqrt(dd / rg2)
+                MM.ba = r > 0.65 and (255 - (r - 0.65) / 0.35 * 165) or nil
+            end
             local bx, by, bh = mmBlip(dl, b.x, b.y, b.tex, HUD.blipEdge[0])
             if bx and b.z and T.bAbove and T.bBelow then          -- up / down chevron for blips on another floor
                 local dz = b.z - pz
@@ -3052,6 +3176,7 @@ do
             end
             end
         end
+        MM.ba, MM.dc = nil, false
         local d = currentDest()
         local dtex = (d and d == G.cpDest and T.bMission) or blipTex[41]       -- server checkpoint = white mission circle
         if d and dtex then mmBlip(dl, d.x, d.y, dtex, true) end
@@ -3141,7 +3266,7 @@ do
             HUD.gz = g
         end
         local gz = HUD.gz or (pz - 1)
-        local ok, sx, sy = convert3DCoordsToScreenEx(d.x, d.y, gz + 2.5)
+        local ok, sx, sy = convert3DCoordsToScreenEx(d.x, d.y, gz + ((T.wp and HUD.pinStyle[0]) and 0.1 or 2.5))   -- waypoint pin: tip ON the ground
         if not (ok and sx and sy) then
             return leftSide and mx or (sw - mx), clamp(sh * HUD.EDGE_Y, my, sh - my), true
         end
@@ -3199,6 +3324,24 @@ do
             if (0.299 * c[1] + 0.587 * c[2] + 0.114 * c[3]) > 150 then ink = colA(18, 20, 22, A) end
         end
 
+        if pin and T.wp then
+            -- custom waypoint icon (radar_waypoint.png): the TIP of the pin sits exactly on the real location
+            local S, wtex = icon * 1.15, T.wp                                -- icon size on screen
+            local bestd = 1e9
+            for _, w in ipairs(T.wps) do                                     -- nearest pre-filtered size, drawn 1:1 on whole pixels
+                if math.abs(w.n - S) < bestd then bestd, S, wtex = math.abs(w.n - S), w.n, w.tex end
+            end
+            local tipX, tipY = floor(x + icon / 2 + 0.5), floor(y + icon / 2 + 0.5)
+            local ix, iy = tipX - S / 2, tipY - S                            -- png is square, pin tip = bottom centre
+            local hy = tipY - S * 0.62                                       -- centre of the pin head (text is centred on it)
+            dl:AddCircleFilled(sv(V1, tipX, tipY), S * 0.12, colA(0, 0, 0, A / 255 * 70), 20)   -- small ground shadow
+            dl:AddImage(wtex, sv(V1, ix, iy), sv(V2, ix + S, iy + S), UV0, UV1, colA(255, 255, 255, A))
+            local tx = tipX + S * 0.375 + gap
+            local lh = 20 * sc
+            HUD.bold(dl, 12, title,   tx, hy - 9 * sc - lh / 2, tW + 4, lh, colA(255, 255, 255, A))
+            HUD.bold(dl, 10, distStr, tx, hy + 9 * sc - lh / 2, dW + 4, lh, colA(225, 232, 232, A))
+            return
+        end
         if pin then
             -- teardrop map pin: round head + tip, hole in the middle, soft glow and a small ground shadow under the tip
             local hx, hy = x + icon / 2, y + icon / 2 - pr * 1.95            -- the TIP sits exactly on the real location
@@ -3908,6 +4051,8 @@ do
                       get = getnum(HUD.blipRange), set = setnum(HUD.blipRange) },
                     { type = 'toggle', key = 'blipedge', label = 'Blips on the border', desc = 'Blips that are off the map stick to its border; off = hidden until on the map.', icon = 0xF3C5,
                       get = bool(HUD.blipEdge), set = setbool(HUD.blipEdge) },
+                    { type = 'toggle', key = 'blipclean', label = 'Cleaner blips', desc = 'Far blips fade out smoothly; a blip that would sit on top of a nearer one is hidden.', icon = 0xF3C5,
+                      get = bool(HUD.blipClean), set = setbool(HUD.blipClean) },
                     { type = 'slider', key = 'zoom', label = 'Zoom', min = ZOOM_MIN, max = ZOOM_MAX, fmt = '%.2f', icon = 0xF00E,
                       get = getnum(zoomBuf), set = setnum(zoomBuf) },
                     { type = 'toggle', key = 'fade', label = 'Edge fade', desc = 'Soft vignette around the map.', icon = 0xF042,
@@ -4041,7 +4186,7 @@ do
     ---------------------------------------------------
     local iniFile = "box_hud.ini"
     local defaultConfig = {
-        main = { posX = -1, posY = -1, size = 1.0, autoCenter = 0, showClock = 1, hudOn = 1 },
+        main = { posX = -1, posY = -1, size = 1.0, autoCenter = 0, showClock = 1, hudOn = 1, banner = 1 },
         bg   = { enabled = 1, image = "", opacity = 0.60 },
         glow = { enabled = 1, intensity = 1.0, useCustom = 0, r = 0.20, g = 0.80, b = 1.00 },
     }
@@ -4145,6 +4290,7 @@ do
         size = clamp(tonumber(configData.main.size) or 1.0, 0.5, 2.5),
         autoCenter = (tonumber(configData.main.autoCenter) or 0) == 1,
         showClock = (tonumber(configData.main.showClock) or 1) == 1,     -- clock + weather icon on the right of the box
+        banner = (tonumber(configData.main.banner) or 1) == 1,           -- district name banner when you enter a new area
     }
 
     -- cached glow settings (refreshed whenever the settings window changes something)
@@ -4161,6 +4307,7 @@ do
     refreshGlow()
 
     local streetName, districtName = "Unknown", "San Andreas"
+    local ZB = { text = nil, t0 = 0, seen = false, DUR = 4.4, buf = imgui.new.bool(state.banner) }   -- zone name banner state
     local headingDeg, altitudeFt = 0, 0
     local cardinalIdx = 0
     local viewDirty = true    -- text measurements need rebuilding
@@ -4498,6 +4645,12 @@ do
                 bgFx.dirty = true
             end
 
+            if imgui.Checkbox("Zone name banner (slides in when you enter a district)", ZB.buf) then
+                state.banner = ZB.buf[0]
+                configData.main.banner = state.banner and 1 or 0
+                bgFx.dirty = true
+            end
+
             imgui.Separator()
 
             imgui.TextColored(V4(0.2, 0.8, 1.0, 1.0), "GLOW SETTINGS")
@@ -4646,6 +4799,9 @@ do
                     { type = 'toggle', key = 'center', label = 'Center above the radar', desc = 'Sit centered right above the minimap.', icon = 0xF037,
                       get = function() return state.autoCenter end,
                       set = function(v) state.autoCenter = v; configData.main.autoCenter = v and 1 or 0; applyAll() end },
+                    { type = 'toggle', key = 'zoneBanner', label = 'Zone name banner', desc = 'The district name slides in and fades out when you enter a new area.', icon = 0xF3C5,
+                      get = function() return state.banner end,
+                      set = function(v) state.banner = v; ZB.buf[0] = v; configData.main.banner = v and 1 or 0; applyAll() end },
                     { type = 'section', label = 'Glow' },
                     { type = 'toggle', key = 'glow', label = 'Glow effect', icon = 0xF0EB,
                       get = function() return IsTrue(g().enabled) end,
@@ -4717,6 +4873,11 @@ do
                     local newPostal = M.box.nearestPostal(x, y)
                     if newPostal ~= state.postal then state.postal = newPostal; viewDirty = true end
                     if newStreet ~= streetName or newDistrict ~= districtName or newAlt ~= altitudeFt then
+                        if newDistrict ~= districtName and ZB.seen and state.banner and newDistrict and newDistrict ~= ''
+                           and newDistrict ~= 'Unknown' and newDistrict ~= 'San Andreas' and os.clock() - ZB.t0 > 3 then
+                            ZB.text, ZB.t0 = string.upper(tostring(newDistrict)), os.clock()      -- new area: start the banner
+                        end
+                        ZB.seen = true                                                              -- (the very first read after loading is not an 'entering')
                         streetName, districtName, altitudeFt = newStreet, newDistrict, newAlt
                         viewDirty = true
                     end
@@ -4851,6 +5012,53 @@ do
         V.w = max(layout.minWidth * scale, pad + badgeW + textW + clockW)
         V.h = layout.height * scale
     end
+
+    -- ===== zone name banner (GTA V style): "NOW ENTERING" + the district name slide in, hold, then fade out =====
+    imgui.OnFrame(function()
+        return ZB.text ~= nil and state.banner and isSampAvailable() and sampGetGamestate() == 3
+            and not SHARED.bigmapOpen and not isPauseMenuActive() and getActiveInterior() == 0
+    end, function(self)
+        self.HideCursor = true
+        local el = os.clock() - ZB.t0
+        if el >= ZB.DUR then ZB.text = nil return end
+        local io_ = imgui.GetIO()
+        local resX, resY = io_.DisplaySize.x, io_.DisplaySize.y
+        local scale = max(0.6, resY / 1080.0) * state.size
+        local tOut = 0.9
+        local pin = clamp(el / 0.55, 0, 1)
+        local pout = clamp((el - (ZB.DUR - tOut)) / tOut, 0, 1)
+        local ein = 1 - (1 - pin) ^ 3                                   -- slide-in: ease-out
+        local alpha = ein * (1 - pout * pout)                           -- fade-out: ease-in
+        local slide = (1 - ein) * -36 * scale + pout * pout * 14 * scale
+        local r = SHARED.radar
+        local cx, baseY
+        if r and os.clock() - r.at < 0.5 then
+            cx, baseY = r.cx, r.top - 10 * scale
+            if state.enabled and state.autoCenter then baseY = baseY - (V.h or 0) - 8 * scale end   -- the zone box sits right above the radar
+        else
+            cx, baseY = resX * 0.15, resY * 0.62
+        end
+        local dl = imgui.GetBackgroundDrawList()
+        local txt = ZB.text
+        local f = boldFont
+        local old = f and f.Scale
+        if f then f.Scale = old * 1.7; imgui.PushFont(f) end
+        local ts = imgui.CalcTextSize(txt)
+        local tw, th = ts.x, ts.y
+        local x0, y0 = floor(cx - tw / 2 + slide + 0.5), floor(baseY - th - 8 * scale + 0.5)
+        dl:AddText(V2(x0 + 2 * scale, y0 + 2 * scale), U32({ 0, 0, 0 }, alpha * 0.55), txt)
+        dl:AddText(V2(x0, y0), U32(palette.text, alpha), txt)
+        if f then imgui.PopFont(); f.Scale = old end
+        local lw = tw * (1 - (1 - clamp((el - 0.12) / 0.7, 0, 1)) ^ 3)    -- thin line grows under the name
+        dl:AddRectFilled(V2(x0, y0 + th + 3 * scale), V2(x0 + lw, y0 + th + 3 * scale + max(2, 2 * scale)), U32(palette.text, alpha * 0.85), 1.0)
+        if smallFont then
+            imgui.PushFont(smallFont)
+            local lbl = 'NOW ENTERING'
+            local ls = imgui.CalcTextSize(lbl)
+            dl:AddText(V2(x0, floor(y0 - ls.y - 2 * scale + 0.5)), U32(palette.text, alpha * 0.7), lbl)
+            imgui.PopFont()
+        end
+    end)
 
     local connectedAt = nil   -- os.clock() when the game state first became "connected" (3)
     imgui.OnFrame(function()

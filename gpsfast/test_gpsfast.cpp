@@ -10,7 +10,7 @@ int gf_route_ahead(const double*, const double*, int, int*, double, double, doub
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 int main() {
-    CHECK(gf_version() == 1);
+    CHECK(gf_version() == 2);
     // mesh uv
     float uv[4]; float mu[2] = {10, -5}, mv[2] = {2, 7};
     gf_mesh_uv(uv, mu, mv, 2, 0.5, 0.25, 0.01, 0.02);
